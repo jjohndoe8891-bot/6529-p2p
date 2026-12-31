@@ -358,43 +358,51 @@ export async function recover(mode, id, resume, across = false) {
       if (priv) ok(!json(x).includes('candidate:'), 'metadata-exposed')
       ok(valid(), 'expired')
       await save()
-      ok((await mail('put', await key(id), x)) === 'stored', 'discovery-put')
+      // Our packet from an earlier attempt can still be there. Only the other
+      // device can remove it.
+      const box = await key(id)
+      let result
+      while ((result = await mail('put', box, x)) === 'conflict' && valid())
+        await wait(1000)
+      ok(result === 'stored', 'discovery-put')
     }
     async function get(expected) {
       const box = await key(other)
-      let packet
+      let reason = 'discovery-missing'
       while (valid()) {
-        packet = await mail('get', box)
-        if (packet !== null) break
-        await wait(75)
+        const packet = await mail('get', box)
+        if (packet === null) {
+          await wait(75)
+          continue
+        }
+        ok(valid() && Array.isArray(packet), 'discovery-missing')
+        if (!priv) await check(...packet)
+        const f = priv
+          ? parse(unwrap(d, g, packet[0], peer.device, peer))
+          : packet[0]
+        ok(
+          Array.isArray(f) &&
+            f.length === 9 &&
+            json(f.slice(0, 6)) ===
+              json(['discovery-1', mode, g, tip, seq, other]),
+          'discovery-binding',
+        )
+        const [, , , , , , nonce, issued, desc] = f
+        const matches =
+          /^[a-f0-9]{64}$/.test(nonce) && (!expected || nonce === expected)
+        const fresh =
+          Number.isSafeInteger(issued) && Math.abs(Date.now() - issued) < 45000
+        await save()
+        ok((await mail('ack', box, packet)) === 'removed', 'discovery-delete')
+        if (matches && fresh) {
+          ok(valid(), 'stale')
+          ok(typeof desc === 'string' && desc.length <= 30000, 'description')
+          return { desc: parse(desc), nonce }
+        }
+        // Left from an earlier attempt. Its slot is free now, so keep waiting.
+        reason = matches ? 'stale' : 'challenge'
       }
-      ok(valid() && Array.isArray(packet), 'discovery-missing')
-      if (!priv) await check(...packet)
-      const f = priv
-        ? parse(unwrap(d, g, packet[0], peer.device, peer))
-        : packet[0]
-      ok(
-        Array.isArray(f) &&
-          f.length === 9 &&
-          json(f.slice(0, 6)) ===
-            json(['discovery-1', mode, g, tip, seq, other]),
-        'discovery-binding',
-      )
-      const [, , , , , , nonce, issued, desc] = f
-      ok(
-        /^[a-f0-9]{64}$/.test(nonce) && (!expected || nonce === expected),
-        'challenge',
-      )
-      ok(
-        Number.isSafeInteger(issued) &&
-          Math.abs(Date.now() - issued) < 45000 &&
-          valid(),
-        'stale',
-      )
-      await save()
-      ok((await mail('ack', box, packet)) === 'removed', 'discovery-delete')
-      ok(typeof desc === 'string' && desc.length <= 30000, 'description')
-      return { desc: parse(desc), nonce }
+      throw Error(reason)
     }
     if (id === 0) {
       const challenge = random()
