@@ -8,7 +8,7 @@ import { b64, digest, enc, parse } from '../src/direct.mjs'
 // packet in a taken slot is a conflict, and files leave after 1,200 seconds.
 const algo = { name: 'ECDSA', namedCurve: 'P-256' }
 const { subtle } = crypto
-let disk, mail, skipped, linked, putLog
+let disk, mail, skipped, linked, putLog, ackLog
 const clock = [performance, Date].map((x) => [x, x.now.bind(x)])
 for (const [x, now] of clock) mock.method(x, 'now', () => now() + skipped)
 const skip = (seconds) => (skipped += seconds * 1000)
@@ -20,7 +20,10 @@ globalThis.fetch = async (_, { body }) => {
   const same = old && JSON.stringify(old.packet) === JSON.stringify(packet)
   if (op === 'get') return Response.json(old?.packet ?? null)
   if (op === 'ack') {
-    if (same) mail.delete(box)
+    if (same) {
+      mail.delete(box)
+      if (ackLog) ackLog.push({ box, at: Date.now() })
+    }
     return Response.json(same ? 'removed' : 'denied')
   }
   const status = !old ? 'stored' : same ? 'duplicate' : 'conflict'
@@ -119,6 +122,7 @@ async function start() {
   skipped = 0
   linked = new Set()
   putLog = null
+  ackLog = null
   const pairs = await Promise.all(
     [0, 1].map(() => subtle.generateKey(algo, false, ['sign', 'verify'])),
   )
@@ -251,12 +255,20 @@ test('Quick restart within 45 s recovers when answerer retries alone while offer
   await firstOffer
   // Reopen device 0 quickly (still under 45 s, so its old offer is still fresh).
   skip(10)
+  const [oldOffer] = mail.keys()
+  putLog = []
+  ackLog = []
   peers[0] = await open(0)
   await Promise.all(peers.map((p) => p.replace()))
   const leader = peers[0].discover()
   const firstAnswer = assert.rejects(peers[1].discover(), /^Error: open$/)
-  // Device 1 answers the stale-connection old offer and times out on open.
-  await waitFor(() => mail.size === 1, 'answerer clears old offer')
+  // Wait for device 1 to remove the old offer and deposit its answer before advancing time.
+  await waitFor(
+    () =>
+      ackLog.some((a) => a.box === oldOffer) &&
+      putLog.some((p) => p.box !== oldOffer && p.status === 'stored'),
+    'answerer removes old offer and deposits answer',
+  )
   skip(15)
   await firstAnswer
   // Device 1 retries alone while device 0's discover() is still running.
@@ -281,16 +293,19 @@ test('Quick restart within 45 s recovers when first attempt times out and both r
   await firstOffer
   skip(10)
   const [oldOffer] = mail.keys()
+  putLog = []
+  ackLog = []
   peers[0] = await open(0)
   await Promise.all(peers.map((p) => p.replace()))
-  const leader = assert.rejects(
-    peers[0].discover(),
-    /open|challenge|stale|discovery-missing|expired|discovery-put/,
-  )
+  const leader = assert.rejects(peers[0].discover(), /^Error: challenge$/)
   const answerer = assert.rejects(peers[1].discover(), /^Error: open$/)
+  // Wait for device 0 to deposit a new offer on the original key and acknowledge
+  // device 1's mismatched answer before advancing time past the 45 s deadline.
   await waitFor(
-    () => mail.size > 0 && !mail.has(oldOffer),
-    'answerer answers old offer',
+    () =>
+      putLog.some((p) => p.box === oldOffer && p.status === 'stored') &&
+      ackLog.some((a) => a.box !== oldOffer),
+    'new offer on original key and ack of mismatched answer',
   )
   skip(50)
   await Promise.all([leader, answerer])

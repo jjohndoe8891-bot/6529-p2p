@@ -18,7 +18,7 @@ The group handle comes from the digest of `["mail-v1", mode, orderedPins]`. Each
 
 ## Reconnection
 
-With no pending delivery or cleanup, both peers derive per-role slots from `["discovery-1", mode, group, tip, sequence, role]`. Offers and answers bind that tuple, a fresh 32-byte challenge, issuance time in milliseconds and the **serialized description as a string**. Signing a nested object previously failed when a store reordered JSON keys. The response must echo the challenge. Check both a local 45-second elapsed bound and the absolute difference from the sender's clock. Private discovery wraps the description in an MLS packet.
+With no pending delivery or cleanup, both peers derive per-role slots from `["discovery-1", mode, group, tip, sequence, role]`. Offers and answers bind that tuple, a fresh 32-byte challenge, issuance time in milliseconds and the **serialized description as a string**. Signing a nested object previously failed when a store reordered JSON keys. The response must echo the challenge. Check both a local 45-second elapsed bound and the absolute difference from the sender's clock. Private discovery wraps the description in an MLS packet. An attempt can end with its packet still in the slot. The next reader verifies such a packet, removes it without using it and keeps waiting. A sender that finds its slot taken tries again within the same 45 seconds.
 
 The peers consume the descriptions, probe the direct link, check its channel code and exchange signed or encrypted confirmations. The installed tests stopped both custody processes before background traffic. Only the initial lab invitation and test control used the out-of-band channel.
 
