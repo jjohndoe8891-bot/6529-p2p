@@ -359,11 +359,15 @@ export async function recover(mode, id, resume, across = false) {
       ok(valid(), 'expired')
       await save()
       // Our packet from an earlier attempt can still be there. Only the other
-      // device can remove it.
+      // device can remove it. Check validity before every put attempt.
       const box = await key(id)
       let result
-      while ((result = await mail('put', box, x)) === 'conflict' && valid())
+      while (valid()) {
+        result = await mail('put', box, x)
+        if (result !== 'conflict') break
         await wait(1000)
+      }
+      ok(valid(), 'expired')
       ok(result === 'stored', 'discovery-put')
     }
     async function get(expected) {

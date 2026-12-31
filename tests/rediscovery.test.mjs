@@ -8,7 +8,7 @@ import { b64, digest, enc, parse } from '../src/direct.mjs'
 // packet in a taken slot is a conflict, and files leave after 1,200 seconds.
 const algo = { name: 'ECDSA', namedCurve: 'P-256' }
 const { subtle } = crypto
-let disk, mail, skipped, linked
+let disk, mail, skipped, linked, putLog
 const clock = [performance, Date].map((x) => [x, x.now.bind(x)])
 for (const [x, now] of clock) mock.method(x, 'now', () => now() + skipped)
 const skip = (seconds) => (skipped += seconds * 1000)
@@ -23,8 +23,10 @@ globalThis.fetch = async (_, { body }) => {
     if (same) mail.delete(box)
     return Response.json(same ? 'removed' : 'denied')
   }
+  const status = !old ? 'stored' : same ? 'duplicate' : 'conflict'
+  if (putLog) putLog.push({ box, at: Date.now(), status })
   if (!old) mail.set(box, { at: Date.now(), packet })
-  return Response.json(!old ? 'stored' : same ? 'duplicate' : 'conflict')
+  return Response.json(status)
 }
 function database(id) {
   const reply = (result) => {
@@ -116,6 +118,7 @@ async function start() {
   mail = new Map()
   skipped = 0
   linked = new Set()
+  putLog = null
   const pairs = await Promise.all(
     [0, 1].map(() => subtle.generateKey(algo, false, ['sign', 'verify'])),
   )
@@ -140,9 +143,14 @@ async function start() {
   }
   return [await open(0), await open(1)]
 }
-const deposited = async () => {
-  while (!mail.size) await new Promise((r) => setTimeout(r, 5))
+async function waitFor(condition, label, maxSteps = 200) {
+  for (let i = 0; i < maxSteps; i++) {
+    if (condition()) return
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  assert.fail(`timed out waiting for ${label}`)
 }
+const deposited = () => waitFor(() => mail.size > 0, 'mailbox deposit')
 async function meet(peers) {
   await Promise.all(peers.map((p) => p.replace()))
   const results = await Promise.allSettled(peers.map((p) => p.discover()))
@@ -200,10 +208,92 @@ test('Rediscovery works a minute after an unread answer', async () => {
   await attempt
   const [offer] = mail.keys()
   const answer = assert.rejects(peers[1].discover(), /^Error: open$/)
-  while (!mail.size || mail.has(offer))
-    await new Promise((r) => setTimeout(r, 5))
+  await waitFor(
+    () => mail.size > 0 && !mail.has(offer),
+    'answer deposit after offer ack',
+  )
   skip(60)
   await answer
   peers[0] = await open(0)
+  await meet(peers)
+})
+
+test('Conflict retry checks validity before each put and makes no late write after expiry', async () => {
+  const peers = await start()
+  // Leave an initial offer in device 0's slot, then advance past 45 s.
+  await alone(peers[0])
+  skip(60)
+  await peers[0].replace()
+  const t0 = Date.now()
+  putLog = []
+  // Advance to 44.5 s right before the first conflict wait completes so the
+  // 1-second sleep crosses the 45 s discovery deadline.
+  const attempt = assert.rejects(peers[0].discover(), /expired|discovery-put/)
+  await waitFor(() => putLog.length === 1, 'first conflicting put')
+  assert.equal(putLog[0].status, 'conflict')
+  skip(45)
+  await attempt
+  assert.equal(
+    putLog.length,
+    1,
+    `expected no put after expiry (elapsed ${Date.now() - t0} ms), got ${putLog.length}`,
+  )
+})
+
+test('Quick restart within 45 s recovers when answerer retries alone while offerer waits', async () => {
+  const peers = await start()
+  const firstOffer = assert.rejects(
+    peers[0].discover(),
+    /closed|discovery-missing/,
+  )
+  await deposited()
+  peers[0].close()
+  await firstOffer
+  // Reopen device 0 quickly (still under 45 s, so its old offer is still fresh).
+  skip(10)
+  peers[0] = await open(0)
+  await Promise.all(peers.map((p) => p.replace()))
+  const leader = peers[0].discover()
+  const firstAnswer = assert.rejects(peers[1].discover(), /^Error: open$/)
+  // Device 1 answers the stale-connection old offer and times out on open.
+  await waitFor(() => mail.size === 1, 'answerer clears old offer')
+  skip(15)
+  await firstAnswer
+  // Device 1 retries alone while device 0's discover() is still running.
+  await peers[1].replace()
+  const secondAnswer = peers[1].discover()
+  const results = await Promise.allSettled([leader, secondAnswer])
+  assert.deepEqual(
+    results.map((r) => r.reason?.message ?? r.value.found),
+    [true, true],
+  )
+  assert.equal(mail.size, 0)
+})
+
+test('Quick restart within 45 s recovers when first attempt times out and both retry', async () => {
+  const peers = await start()
+  const firstOffer = assert.rejects(
+    peers[0].discover(),
+    /closed|discovery-missing/,
+  )
+  await deposited()
+  peers[0].close()
+  await firstOffer
+  skip(10)
+  const [oldOffer] = mail.keys()
+  peers[0] = await open(0)
+  await Promise.all(peers.map((p) => p.replace()))
+  const leader = assert.rejects(
+    peers[0].discover(),
+    /open|challenge|stale|discovery-missing|expired|discovery-put/,
+  )
+  const answerer = assert.rejects(peers[1].discover(), /^Error: open$/)
+  await waitFor(
+    () => mail.size > 0 && !mail.has(oldOffer),
+    'answerer answers old offer',
+  )
+  skip(50)
+  await Promise.all([leader, answerer])
+  // Both retry together and end connected with an empty mailbox.
   await meet(peers)
 })
