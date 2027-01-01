@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import {
   copyFileSync,
   mkdirSync,
@@ -13,7 +14,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { measuredLock } from '../scripts/measured-lock.mjs'
 import { auditRegional } from '../scripts/regional-audit.mjs'
-import { auditSparse } from '../scripts/sparse-audit.mjs'
+import { auditSparse, sourceDigest } from '../scripts/sparse-audit.mjs'
 
 const kept = new URL('../results/measured-package-lock.json', import.meta.url)
 const records = [
@@ -48,9 +49,23 @@ test('A missing or altered historical lockfile fails both audits', (t) => {
   for (const audit of [auditRegional, auditSparse]) audit(measuredLock(root))
 
   writeFileSync(copy, readFileSync(kept, 'utf8').replace('3.8.3', '3.8.4'))
-  for (const audit of [auditRegional, auditSparse])
-    assert.throws(() => audit(measuredLock(root)), {
-      code: 'ERR_ASSERTION',
-      message: /package-lock\.json/,
-    })
+  assert.throws(() => auditRegional(measuredLock(root)), {
+    code: 'ERR_ASSERTION',
+    message: /^package-lock\.json(?! of)/,
+  })
+  // The sparse audit checks the two stopped runs before run-1.
+  assert.throws(() => auditSparse(measuredLock(root)), {
+    code: 'ERR_ASSERTION',
+    message: /^package-lock\.json of a stopped run/,
+  })
+})
+
+test('Only run-1 is held to the kept lockfile, later runs to the current one', () => {
+  const current = createHash('sha256')
+    .update(readFileSync(new URL('../package-lock.json', import.meta.url)))
+    .digest('hex')
+  const digest = (run, path) => sourceDigest(run, path, 'kept')
+  assert.equal(digest('run-1.json', 'package-lock.json'), 'kept')
+  assert.equal(digest('run-2.json', 'package-lock.json'), current)
+  assert.notEqual(digest('run-1.json', 'lab/grid.mjs'), 'kept')
 })

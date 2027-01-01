@@ -154,6 +154,9 @@ export function summarize(records) {
   }
   return summary
 }
+// Only run-1 used the kept lockfile. New runs use the current one.
+export const sourceDigest = (run, path, lock) =>
+  run === 'run-1.json' && path === 'package-lock.json' ? lock : sha(file(path))
 export function auditSparse(lock = measuredLock()) {
   const root = 'results/sparse/'
   const summary = JSON.parse(file(root + 'summary.json'))
@@ -173,7 +176,11 @@ export function auditSparse(lock = measuredLock()) {
   assert.equal(partial.results[8].bursts.length, 0)
   for (const r of partial.results.slice(0, 8)) assert(r.done)
   for (const d of [stopped, partial])
-    assert.equal(lock, d.sources['package-lock.json'], 'package-lock.json')
+    assert.equal(
+      lock,
+      d.sources['package-lock.json'],
+      'package-lock.json of a stopped run',
+    )
   const records = summary.files.map(({ name, digest }) => {
     assert.match(name, /^run-[0-9]+\.json$/)
     const raw = file(root + name)
@@ -208,14 +215,8 @@ export function auditSparse(lock = measuredLock()) {
         'package-lock.json',
       ].sort(),
     )
-    // Only run-1 used the kept lockfile. New runs use the current one.
-    const original = name === 'run-1.json'
     for (const [path, hash] of Object.entries(d.sources))
-      assert.equal(
-        original && path === 'package-lock.json' ? lock : sha(file(path)),
-        hash,
-        path,
-      )
+      assert.equal(sourceDigest(name, path, lock), hash, path)
     return d
   })
   const metrics = summarize(records)
