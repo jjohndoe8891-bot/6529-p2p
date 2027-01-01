@@ -82,6 +82,8 @@ The controller wrote a JSON record after every phase. The compact versions conta
 
 The first two controllers are preserved in [the 24-browser revision](https://github.com/6529-Collections/6529-p2p/tree/7541df3b5e9a99798a7e45488ff2f842bde124cc/lab) and [the 48-browser revision](https://github.com/6529-Collections/6529-p2p/tree/771f86ef91ef143929762f2547cd9a32ef2d28a5/lab). Only the participant limit changed between these revisions. The current controller also supports autonomous execution.
 
+All recorded regional and sparse runs used the same dependencies. Their [lockfile](../measured-package-lock.json) is kept unchanged for the audit, so the current one can be updated.
+
 Run `npm run test:evidence` from the repository root to check the records offline. This verifies internal consistency. An independent observer would need access to the original machines to attest to their physical placement and the live routes.
 
 To repeat the network experiment, provision one isolated Playwright browser server per machine at the version pinned in the lockfile. Bind each driver to loopback and expose it to the controller only through an authenticated private tunnel. Arrange the endpoints in repeating region order. Pass a JSON array of distinct loopback WebSocket endpoints to standard input through a private pipe. The controller expects each endpoint to have a random 56-character lowercase hexadecimal path. Keep the endpoints out of command lines and logs. Start each run with a new output path.

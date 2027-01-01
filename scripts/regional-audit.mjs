@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { measuredLock } from './measured-lock.mjs'
 
 const digest = (x) => createHash('sha256').update(x).digest('hex')
 const file = (name) => readFileSync(new URL('../' + name, import.meta.url))
@@ -167,7 +168,7 @@ const historic = {
       '3f018fb4e31e034a773f321585979f216151e685782b2a2ee8ad268baac2fabe',
   },
 }
-export function auditRegional() {
+export function auditRegional(lock = measuredLock()) {
   const dir = 'results/regional/'
   const summaries = JSON.parse(file(dir + 'summary.json'))
   for (const series of [24, 48, 'autonomous']) {
@@ -186,7 +187,9 @@ export function auditRegional() {
           path,
         ),
       )
-      assert.equal(historic[series]?.[path] ?? digest(file(path)), sha, path)
+      const used =
+        path === 'package-lock.json' ? lock : historic[series]?.[path]
+      assert.equal(used ?? digest(file(path)), sha, path)
     }
     const stats = measure(record)
     assert.deepEqual(stats, expected.metrics)

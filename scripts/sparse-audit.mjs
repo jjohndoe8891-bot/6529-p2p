@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { size, neighbors, host } from '../lab/grid.mjs'
+import { measuredLock } from './measured-lock.mjs'
 const file = (p) => readFileSync(new URL('../' + p, import.meta.url))
 const sha = (data) => createHash('sha256').update(data).digest('hex')
 const sum = (xs) => xs.reduce((a, b) => a + b, 0)
@@ -153,7 +154,7 @@ export function summarize(records) {
   }
   return summary
 }
-export function auditSparse() {
+export function auditSparse(lock = measuredLock()) {
   const root = 'results/sparse/'
   const summary = JSON.parse(file(root + 'summary.json'))
   const incomplete = file(root + 'incomplete.json')
@@ -171,6 +172,8 @@ export function auditSparse() {
   assert.equal(partial.results.length, 9)
   assert.equal(partial.results[8].bursts.length, 0)
   for (const r of partial.results.slice(0, 8)) assert(r.done)
+  for (const d of [stopped, partial])
+    assert.equal(lock, d.sources['package-lock.json'], 'package-lock.json')
   const records = summary.files.map(({ name, digest }) => {
     assert.match(name, /^run-[0-9]+\.json$/)
     const raw = file(root + name)
@@ -205,8 +208,14 @@ export function auditSparse() {
         'package-lock.json',
       ].sort(),
     )
-    for (const [name, hash] of Object.entries(d.sources))
-      assert.equal(sha(file(name)), hash, name)
+    // Only run-1 used the kept lockfile. New runs use the current one.
+    const original = name === 'run-1.json'
+    for (const [path, hash] of Object.entries(d.sources))
+      assert.equal(
+        original && path === 'package-lock.json' ? lock : sha(file(path)),
+        hash,
+        path,
+      )
     return d
   })
   const metrics = summarize(records)
